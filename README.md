@@ -75,8 +75,48 @@ Recepción registra pacientes, agenda y cancela mediante procedimientos. El méd
 
 ![Resumen mensual](evidencias/06_evento.png)
 
+![Resumen mensual](evidencias/07_trigger_cronicos.png)
+
+![Resumen mensual](evidencias/08_evento_cronicos.png)
+
 ## Conclusiones
 
 Separar sedes y especialidades evita repetir asignaciones. El precio copiado en la factura conserva el valor histórico aunque cambien las tarifas. El historial registra quién modificó una cita y los permisos delimitan qué información puede consultar cada área.
 
 Probé un abono de $7.000 en la factura 4. El trigger cambió el estado de PENDIENTE a PARCIAL y el saldo bajó de $312.000 a $305.000
+
+## Programa de crónicos
+
+El proyecto pasó de 39 a 44 tablas con el noveno script. Para el examen agregué el seguimiento de pacientes con hipertensión y diabetes. La agenda ya mostraba quién tenía cita. Con este módulo también puedo consultar quién lleva más tiempo del acordado sin volver a control y qué medición quedó fuera de la meta de su programa.
+
+## Cómo lo ejecuté
+
+En DBeaver usé la misma conexión a medicita_ips. Con los scripts 01 al 08 ya ejecutados, comprobé que SELECT @@event_scheduler; devolviera ON y ejecuté [09_examen_cronicos.sql](sql/09_examen_cronicos.sql). El archivo incluye estructura, datos, consultas, objetos y permisos. Usé el 30 de noviembre de 2026 como fecha de corte. Al volver a ejecutar el archivo completo se reconstruyen las cinco tablas del examen.
+
+## Qué agregué al modelo
+
+Tabla	Qué guardé y cómo se relaciona
+program_goals	Los límites y la unidad de cada indicador por programa. Por ejemplo, el máximo de LDL es 129 en hipertensión y 99 en diabetes.
+program_enrollments	La inscripción de cada paciente de patients, su médico tratante de doctors, el programa y el intervalo entre controles.
+program_controls	Los controles de cada inscripción. Si el control se hizo durante una consulta médica, se puede enlazar con la atención de encounters.
+control_measurements	Los valores que se tomaron en cada control. Una misma visita puede tener varias mediciones, como presión e IMC.
+program_alerts	Las alertas de cada inscripción y su gestión. Una alerta por resultado fuera de meta apunta a la medición que la originó.
+
+
+El [diagrama lógico actualizado en DBeaver](diagramas/00_diagrama_logico.png) muestra cómo quedaron conectadas estas tablas con las del proyecto original.
+Cómo se aplican las reglas
+- Inscripción y egreso (RC-01 a RC-05). Los dos programas son hipertensión (I10) y diabetes (E11). El procedimiento sp_inscribir_paciente_cronico comprueba que exista el diagnóstico en una atención de ese día o anterior, que el médico esté activo y que el intervalo sea de 30, 60 o 90 días. Guarda la inscripción y el primer control de enfermería en una misma transacción. Una clave única impide repetir el mismo programa para un paciente. Si sale del programa, queda registrada la fecha y el motivo del egreso.
+- Metas y controles (RC-06 a RC-08). Cada indicador tiene como máximo una meta por programa. Los límites cuentan como valores en meta. Un control lleva fecha y hora de realización únicamente cuando queda REALIZADO. Las claves únicas impiden registrar dos controles de la misma inscripción el mismo día o usar una atención para dos controles.
+- Mediciones (RC-09 y RC-10). La tabla exige un valor positivo y un solo registro por indicador en cada control. El trigger trg_control_measurements_after_insert rechaza la medición si el control sigue pendiente. Si el control ya se hizo, compara el valor con la meta de ese programa y abre la alerta cuando corresponde.
+- Seguimiento (RC-11 y RC-12). El evento evt_alertar_sin_control_diario cambia a INCUMPLIDO los controles programados que ya vencieron. También abre una alerta cuando una inscripción activa supera su intervalo. Si esa inscripción ya tiene una alerta de atraso abierta, se conserva la que existe. Para marcar una alerta como gestionada se exige fecha y nota.
+En el modelo original, patients no tiene una columna que indique si el paciente está activo. Para resolver ese punto usé la afiliación: el procedimiento exige que esté marcada como activa y vigente en la fecha de inscripción. Con ese criterio, un paciente particular sin afiliación queda por fuera de la inscripción.
+Consultas, función y permisos
+Las cinco consultas sirven para preparar las llamadas de diciembre, revisar las mediciones fuera de meta de noviembre, comparar el cumplimiento por médico, buscar pacientes con diagnóstico que aún faltan por inscribir y detectar atrasos. Para la consulta de bonificación reuní las presiones de los controles con las de vital_signs y tomé la más reciente hasta la fecha de corte.
+
+La función fn_dias_sin_control cuenta desde el último control realizado hasta la fecha indicada. Si el paciente todavía no ha asistido a ninguno, cuenta desde la inscripción. La declaré READS SQL DATA porque consulta esas dos tablas y NOT DETERMINISTIC porque el resultado puede cambiar si se registra un control con fecha anterior al corte.
+
+El rol rol_enfermeria_cronicos permite consultar las cinco tablas, programar controles, registrar mediciones y gestionar alertas. Enfermería puede ver nombres y teléfonos para hacer las llamadas. Para inscribir a un paciente debe usar el procedimiento. Con el usuario enfermera_medicita, la consulta de metas devolvió diez filas y el intento de leer el correo de pacientes produjo el error 1143.
+Pruebas en DBeaver
+Evidencia 7. En el control 11 registré una presión sistólica de 151. Como la meta máxima era 139, se abrió una alerta. En ese mismo control, el IMC de 24,90 quedó justo en el límite permitido y la glucosa de 150 se guardó sin alerta porque el programa de hipertensión no tiene una meta de glucosa.
+ 
+Evidencia 8. El evento dejó cuatro alertas de atraso abiertas en la primera ejecución. En la segunda seguían siendo cuatro. El control vencido quedó como INCUMPLIDO y al terminar la prueba el evento quedó desactivado (DISABLED).
